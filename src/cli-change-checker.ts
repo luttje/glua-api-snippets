@@ -2,6 +2,7 @@ import { WikiHistoryPageScraper } from './scrapers/wiki-history-scraper.js';
 import packageJson from '../package.json' with { type: "json" };
 import { scrapeAndCollect } from './scrapers/collector.js';
 import { dateToFilename } from './utils/filesystem.js';
+import { setMaxRequestsPerSecond } from './scrapers/scraper.js';
 import { Command } from 'commander';
 import { fileURLToPath } from 'url';
 import path from 'path';
@@ -44,10 +45,12 @@ if (isRunningDirectlyViaCLI) {
     .version(packageJson.version)
     .description('Checks the Garry\'s Mod wiki to see if there have been changes since the last scrape')
     .option('-u, --url <url>', 'The URL of the wiki history page to scrape', 'https://wiki.facepunch.com/gmod/~recentchanges')
-    .argument('<git-tags>', 'The git tags to compare to')
+    .argument('<git-tags...>', 'The git tags to compare to')
     .parse(process.argv);
 
   const options = program.opts();
+
+  setMaxRequestsPerSecond(8);
 
   main({ ...options, gitTags: program.args } as Options).catch((err) => {
     console.error(err);

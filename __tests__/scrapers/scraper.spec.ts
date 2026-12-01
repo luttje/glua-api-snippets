@@ -3,7 +3,7 @@ import { Table, TableScraper } from '../../src/scrapers/table-scraper';
 import { html } from '../test-data/offline-sites/webscraper.io-tables';
 import { Scrapeable } from '../../src/scrapers/traverse-scraper';
 import { scrapeAndCollect } from '../../src/scrapers/collector';
-import { Scraper } from '../../src/scrapers/scraper';
+import { Scraper, setMaxRequestsPerSecond } from '../../src/scrapers/scraper';
 import { expectedTables } from '../test-data/test-tables';
 import { Person } from '../test-data/Person';
 import fetchMock from "jest-fetch-mock";
@@ -86,23 +86,75 @@ describe('Scraper', () => {
     expect(results[0].content).toBe(html);
   });
 
-  it('should simply get no results if we fail to fetch the page', async () => {
+  it('should throw if we fail to fetch the page', async () => {
     const baseUrl = 'https://test.example';
     const error = new Error('Failed to fetch');
 
     fetchMock.mockReject(error);
 
     const scraper = new Scraper<Simple>(baseUrl, (response: Response, html: string) => [new Simple(html)]);
+    scraper.setRetryOptions({ retries: 0 });
 
-    const disabledWarning = console.warn;
-    console.warn = jest.fn();
+    await expect(scrapeAndCollect(scraper)).rejects.toThrow(`Error fetching ${baseUrl}: ${error}`);
+  });
 
+  it('should retry when rate limited', async () => {
+    const baseUrl = 'https://test.example';
+    const html = '<html><body><h1>Test</h1></body></html>';
+
+    fetchMock.mockResponses(
+      ['Too many requests', { status: 429 }],
+      ['Service unavailable', { status: 503 }],
+      [html, { status: 200 }],
+    );
+
+    const scraper = new Scraper<Simple>(baseUrl, (response: Response, html: string) => [new Simple(html)]);
+    scraper.setRetryOptions({ retries: 2, retryDelay: 10 });
     const results = await scrapeAndCollect(scraper);
 
-    expect(console.warn).toHaveBeenCalledWith(`Error fetching ${baseUrl}: ${error}`);
+    expect(fetchMock.mock.calls.length).toBe(3);
+    expect(results.length).toBe(1);
+    expect(results[0].content).toBe(html);
+  });
 
-    console.warn = disabledWarning;
+  it('should throw instead of scraping an error response', async () => {
+    const baseUrl = 'https://test.example';
 
-    expect(results.length).toBe(0);
+    fetchMock.mockResponse('Too many requests', { status: 429 });
+
+    const callback = jest.fn((response: Response, html: string) => [new Simple(html)]);
+    const scraper = new Scraper<Simple>(baseUrl, callback);
+    scraper.setRetryOptions({ retries: 1, retryDelay: 10 });
+
+    await expect(scrapeAndCollect(scraper)).rejects.toThrow(`Error fetching ${baseUrl}: HTTP 429`);
+    expect(callback).not.toHaveBeenCalled();
+  });
+
+  it('should throw on a non-retryable error status without retrying', async () => {
+    const baseUrl = 'https://test.example';
+
+    fetchMock.mockResponse('Not found', { status: 404 });
+
+    const scraper = new Scraper<Simple>(baseUrl, (response: Response, html: string) => [new Simple(html)]);
+    scraper.setRetryOptions({ retryDelay: 10 });
+
+    await expect(scrapeAndCollect(scraper)).rejects.toThrow(`Error fetching ${baseUrl}: HTTP 404`);
+    expect(fetchMock.mock.calls.length).toBe(1);
+  });
+
+  it('should space requests out when a rate limit is set', async () => {
+    fetchMock.mockResponse('ok');
+    setMaxRequestsPerSecond(20); // 50ms apart
+
+    try {
+      const start = Date.now();
+      const scrapers = [1, 2, 3, 4, 5].map(i => new Scraper<Simple>(`https://test.example/${i}`, (_, html) => [new Simple(html)]));
+      await Promise.all(scrapers.map(scraper => scraper.scrape()));
+
+      // The first request goes immediately, the other 4 wait 50ms each
+      expect(Date.now() - start).toBeGreaterThanOrEqual(190);
+    } finally {
+      setMaxRequestsPerSecond(null);
+    }
   });
 });
