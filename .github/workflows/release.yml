@@ -1,6 +1,11 @@
 name: release
 on:
   workflow_dispatch:
+    inputs:
+      full:
+        description: "Fetch every wiki page, ignoring the page cache of the latest release"
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -31,9 +36,15 @@ jobs:
       - name: Install zip
         if: ${{ steps.wiki_confirm_no_changes.outcome == 'failure' }}
         uses: montudor/action-zip@v1
+      - name: Download the wiki page cache from the latest release
+        if: ${{ steps.wiki_confirm_no_changes.outcome == 'failure' && !inputs.full }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download --pattern wiki-cache.json.gz --dir cache
       - name: Scrape wiki
         if: ${{ steps.wiki_confirm_no_changes.outcome == 'failure' }}
-        run: npm run scrape-wiki
+        run: npm run scrape-wiki -- ${{ inputs.full && '--full' || '' }}
       - name: Format the output with StyLua
         if: ${{ steps.wiki_confirm_no_changes.outcome == 'failure' }}
         uses: JohnnyMorganz/stylua-action@v2.0.0
@@ -71,12 +82,13 @@ jobs:
             With this release the following archives are attached:
             - `*.lua.zip`: Annotations for Lua definitions to include in your workspace (e.g: for EmmyLua)
             - `*.json.zip`: JSON definitions based on the Wiki contents (can be used for further processing)
+            - `wiki-cache.json.gz`: The markup of every Wiki page, so the next release only has to fetch changed pages
 
             ## 📚 Lua Language Server Addon
             With this release a new addon for [the Lua Language Server](https://github.com/LuaLS/lua-language-server) was made available in [the LLS-Addons repository](https://github.com/LuaLS/LLS-Addons).
             The source of this release can be found in [the lua-language-server-addon branch](https://github.com/luttje/glua-api-snippets/tree/lua-language-server-addon).
 
-          artifacts: ${{ join(fromJson(env.releaseJson).releaseFiles, ',') }}
+          artifacts: ${{ join(fromJson(env.releaseJson).releaseFiles, ',') }},cache/wiki-cache.json.gz
       - name: Publish Lua Language Server Library
         if: ${{ steps.wiki_confirm_no_changes.outcome == 'failure' }}
         run: npm run publish-library
