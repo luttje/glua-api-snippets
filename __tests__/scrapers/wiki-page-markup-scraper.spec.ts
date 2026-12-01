@@ -77,4 +77,10 @@ describe('GMod Wiki Page Markup Parse', () => {
 
     expect(scrapeCallback(responseMock, callbackInDescriptionMarkup)).toEqual([<LibraryFunction>callbackInDescriptionJson]);
   });
+
+  it('should parse markup without a response', () => {
+    const scraper = new WikiPageMarkupScraper(libraryFunctionJson.url);
+
+    expect(scraper.parse(`${libraryFunctionJson.url}?format=text`, libraryFunctionMarkup)).toEqual([<LibraryFunction>libraryFunctionJson]);
+  });
 });
