@@ -54,6 +54,7 @@ export type ScrapeResult = object;
 
 export type ScraperEvents<T> = {
   beforescrape: [url: string];
+  fetched: [url: string, response: Response, content: string];
   scraped: [url: string, results: T[]];
 }
 
@@ -107,6 +108,8 @@ export class Scraper<T extends ScrapeResult> extends TypedEventEmitter<ScraperEv
       throw new Error(`Error fetching ${url}: HTTP ${response.status} ${response.statusText}`.trimEnd());
 
     const content = await response.text();
+
+    this.emit('fetched', url, response, content);
 
     const scrapedResults = await callback(response, content);
 

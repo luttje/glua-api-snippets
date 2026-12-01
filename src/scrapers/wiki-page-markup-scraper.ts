@@ -234,228 +234,238 @@ export class WikiPageMarkupScraper extends Scraper<WikiPage> {
    * @returns A list containing only the scraped page
    */
   public getScrapeCallback(): ScrapeCallback<WikiPage> {
-    return (response: Response, content: string): WikiPage[] => {
-      const pageOrPages = deserializeXml<WikiPage | WikiPage[] | null>(content, ($) => {
-        const isEnum = $('enum').length > 0;
-        const isStruct = $('structure').length > 0;
-        const isFunction = $('function').length > 0;
-        const isTypePage = $('type').length > 0;
-        const isPanel = $('panel').length > 0;
-        const mainElement = $(isEnum ? 'enum' : isStruct ? 'struct' : isPanel ? 'panel' : 'function');
-        const isDeprecated = $('deprecated').length > 0;
-        const address = response.url.split('/').pop()!.split('?')[0];
+    return (response: Response, content: string): WikiPage[] => this.parse(response.url, content);
+  }
 
-        let deprecated: string | undefined = undefined;
-        if (isDeprecated && !isEnum && !isStruct) {
-          deprecated = $('deprecated').map(function () {
+  /**
+   * Parses page markup without fetching it (e.g: markup from a cache)
+   *
+   * @param url The url the markup was fetched from
+   * @param content The page markup
+   *
+   * @returns A list containing only the parsed page
+   */
+  public parse(url: string, content: string): WikiPage[] {
+    const pageOrPages = deserializeXml<WikiPage | WikiPage[] | null>(content, ($) => {
+      const isEnum = $('enum').length > 0;
+      const isStruct = $('structure').length > 0;
+      const isFunction = $('function').length > 0;
+      const isTypePage = $('type').length > 0;
+      const isPanel = $('panel').length > 0;
+      const mainElement = $(isEnum ? 'enum' : isStruct ? 'struct' : isPanel ? 'panel' : 'function');
+      const isDeprecated = $('deprecated').length > 0;
+      const address = url.split('/').pop()!.split('?')[0];
+
+      let deprecated: string | undefined = undefined;
+      if (isDeprecated && !isEnum && !isStruct) {
+        deprecated = $('deprecated').map(function () {
+          const $el = $(this);
+          return $el.text().trim();
+        }).get().join(' - ');
+
+        $('deprecated').remove();
+      }
+
+      if (isEnum) {
+        // Some pages like https://wiki.facepunch.com/gmod/Enums/STENCIL specify multiple enums.
+        // To handle this we merge the items of all the enums into one array so they can be
+        // put into a single 'enum'. This is not ideal, as descriptions also need to be merged.
+        // TODO: Are there other pages like this, like for structs?
+        const items = $('items item').map(function () {
+          const $el = $(this);
+          const deprecated = $el.find('deprecated').map(function () {
             const $el = $(this);
             return $el.text().trim();
           }).get().join(' - ');
 
-          $('deprecated').remove();
-        }
+          return <EnumValue>{
+            key: $el.attr('key')!,
+            value: $el.attr('value')!,
+            description: markdownifyDescription($, $el),
+            ...deprecated && { deprecated }
+          };
+        }).get();
 
-        if (isEnum) {
-          // Some pages like https://wiki.facepunch.com/gmod/Enums/STENCIL specify multiple enums.
-          // To handle this we merge the items of all the enums into one array so they can be
-          // put into a single 'enum'. This is not ideal, as descriptions also need to be merged.
-          // TODO: Are there other pages like this, like for structs?
-          const items = $('items item').map(function () {
-            const $el = $(this);
-            const deprecated = $el.find('deprecated').map(function () {
-              const $el = $(this);
-              return $el.text().trim();
-            }).get().join(' - ');
+        const $el = $('enum');
 
-            return <EnumValue>{
-              key: $el.attr('key')!,
-              value: $el.attr('value')!,
-              description: markdownifyDescription($, $el),
-              ...deprecated && { deprecated }
-            };
-          }).get();
-
-          const $el = $('enum');
-
-          return <Enum>{
-            type: 'enum',
-            name: address,
-            address: address,
-            description: $el.length > 1
-              ? $el.map(function () {
-                return $(this).map(function () {
-                  const enumerations = $(this)
-                    .find('items item')
-                    .map(function () {
-                      return '`' + $(this).attr('key') + '`';
-                    })
-                    .get()
-                    .join(', ');
-
-                  return `### ${enumerations}\n${markdownifyDescription($, $el.find('description'))}`;
-                })
+        return <Enum>{
+          type: 'enum',
+          name: address,
+          address: address,
+          description: $el.length > 1
+            ? $el.map(function () {
+              return $(this).map(function () {
+                const enumerations = $(this)
+                  .find('items item')
+                  .map(function () {
+                    return '`' + $(this).attr('key') + '`';
+                  })
                   .get()
                   .join(', ');
+
+                return `### ${enumerations}\n${markdownifyDescription($, $el.find('description'))}`;
               })
                 .get()
-                .join('\n')
-              : markdownifyDescription($, $el.find('description')),
-            realm: $el.first().find('realm').text().toLowerCase() as Realm,
-            items
-          };
-        } else if (isStruct) {
-          const fields = $('fields item').map(function () {
+                .join(', ');
+            })
+              .get()
+              .join('\n')
+            : markdownifyDescription($, $el.find('description')),
+          realm: $el.first().find('realm').text().toLowerCase() as Realm,
+          items
+        };
+      } else if (isStruct) {
+        const fields = $('fields item').map(function () {
+          const $el = $(this);
+          const deprecated = $el.find('deprecated').map(function () {
             const $el = $(this);
-            const deprecated = $el.find('deprecated').map(function () {
-              const $el = $(this);
-              return $el.text().trim();
-            }).get().join(' - ');
+            return $el.text().trim();
+          }).get().join(' - ');
 
-            const structField = <StructField>{
+          const structField = <StructField>{
+            name: $el.attr('name')!,
+            type: $el.attr('type')!,
+            default: $el.attr('default'),
+            deprecated: deprecated || undefined,
+          };
+
+          const callbackRes = handleCallbackInDescription($, this);
+          structField.description = callbackRes[0] ?? "";
+          structField.callback = callbackRes[1];
+
+          return structField;
+        }).get();
+
+        return <Struct>{
+          type: 'struct',
+          name: address,
+          address: address,
+          description: markdownifyDescription($, $('structure description')),
+          realm: $('realm').text().toLowerCase() as Realm,
+          fields,
+          deprecated
+        };
+      } else if (isPanel) {
+        return <Panel>{
+          type: 'panel',
+          name: address,
+          address: address,
+          description: markdownifyDescription($, $('panel description')),
+          realm: $('realm').text().toLowerCase() as Realm,
+          parent: $('parent').text(),
+          deprecated
+        };
+      } else if (isFunction) {
+        const isClassFunction = mainElement.attr('type') === 'classfunc';
+        const isLibraryFunction = mainElement.attr('type') === 'libraryfunc';
+        const isHookFunction = mainElement.attr('type') === 'hook';
+        const isPanelFunction = mainElement.attr('type') === 'panelfunc';
+
+        const argumentList: FunctionArgumentList[] = [];
+        for (const argSet of $('args')) {
+          const setArguments = $(argSet).find('> arg');
+
+          const arguments_ = setArguments.map(function () {
+            const $el = $(this);
+            const argument = <FunctionArgument>{
               name: $el.attr('name')!,
               type: $el.attr('type')!,
-              default: $el.attr('default'),
-              deprecated: deprecated || undefined,
+              altType: $el.attr('alttype')!,
             };
 
             const callbackRes = handleCallbackInDescription($, this);
-            structField.description = callbackRes[0] ?? "";
-            structField.callback = callbackRes[1];
+            argument.description = callbackRes[0];
+            argument.callback = callbackRes[1];
 
-            return structField;
+            if ($el.attr('default') != undefined)
+              argument.default = $el.attr('default')!;
+
+            return argument;
           }).get();
 
-          return <Struct>{
-            type: 'struct',
-            name: address,
-            address: address,
-            description: markdownifyDescription($, $('structure description')),
-            realm: $('realm').text().toLowerCase() as Realm,
-            fields,
-            deprecated
-          };
-        } else if (isPanel) {
-          return <Panel>{
-            type: 'panel',
-            name: address,
-            address: address,
-            description: markdownifyDescription($, $('panel description')),
-            realm: $('realm').text().toLowerCase() as Realm,
-            parent: $('parent').text(),
-            deprecated
-          };
-        } else if (isFunction) {
-          const isClassFunction = mainElement.attr('type') === 'classfunc';
-          const isLibraryFunction = mainElement.attr('type') === 'libraryfunc';
-          const isHookFunction = mainElement.attr('type') === 'hook';
-          const isPanelFunction = mainElement.attr('type') === 'panelfunc';
-
-          const argumentList: FunctionArgumentList[] = [];
-          for (const argSet of $('args')) {
-            const setArguments = $(argSet).find('> arg');
-
-            const arguments_ = setArguments.map(function () {
-              const $el = $(this);
-              const argument = <FunctionArgument>{
-                name: $el.attr('name')!,
-                type: $el.attr('type')!,
-                altType: $el.attr('alttype')!,
-              };
-
-              const callbackRes = handleCallbackInDescription($, this);
-              argument.description = callbackRes[0];
-              argument.callback = callbackRes[1];
-
-              if ($el.attr('default') != undefined)
-                argument.default = $el.attr('default')!;
-
-              return argument;
-            }).get();
-
-            argumentList.push({ args: arguments_ });
-          }
-
-          const returns = $('rets > ret').map(function () {
-            const $el = $(this);
-            const ret = <FunctionReturn>{
-              name: $el.attr('name')!,
-              type: $el.attr('type')!
-            };
-
-            const callbackRes = handleCallbackInDescription($, this);
-            ret.description = callbackRes[0];
-            ret.callback = callbackRes[1];
-
-            return ret;
-          }).get();
-
-          const realm = $('realm').text().toLowerCase().trim() as Realm;
-          const base = <Function>{
-            type: mainElement.attr('type')!,
-            parent: mainElement.attr('parent')!,
-            name: mainElement.attr('name')!,
-            address: address,
-            description: markdownifyDescription($, $('description:first')),
-            realm: realm,
-            arguments: argumentList,
-            returns,
-            deprecated
-          };
-
-          if (isClassFunction) {
-            return <ClassFunction>{
-              ...base,
-              type: 'classfunc'
-            };
-          } else if (isLibraryFunction) {
-            if (base.parent === 'Global') {
-              base.parent = '_G';
-              (<LibraryFunction>base).dontDefineParent = true;
-            }
-
-            return <LibraryFunction>{
-              ...base,
-              type: 'libraryfunc'
-            };
-          } else if (isHookFunction) {
-            return <HookFunction>{
-              ...base,
-              type: 'hook',
-              isHook: 'yes'
-            };
-          } else if (isPanelFunction) {
-            return <PanelFunction>{
-              ...base,
-              type: 'panelfunc',
-              isPanelFunction: 'yes'
-            };
-          }
-        } else if (isTypePage) {
-          const $el = $('type');
-
-          return <TypePage>{
-            type: $el.attr('is'),
-            name: $el.attr('name'),
-            parent: $el.attr('parent'),
-            address: address,
-            description: markdownifyDescription($, $('type summary')),
-            deprecated: deprecated
-          };
+          argumentList.push({ args: arguments_ });
         }
 
-        return null;
-      });
+        const returns = $('rets > ret').map(function () {
+          const $el = $(this);
+          const ret = <FunctionReturn>{
+            name: $el.attr('name')!,
+            type: $el.attr('type')!
+          };
 
-      if (!pageOrPages)
-        return [];
+          const callbackRes = handleCallbackInDescription($, this);
+          ret.description = callbackRes[0];
+          ret.callback = callbackRes[1];
 
-      const pages = Array.isArray(pageOrPages) ? pageOrPages : [pageOrPages];
+          return ret;
+        }).get();
 
-      for (const page of pages) {
-        page.url = response.url.replace(/\?format=text$/, '');
+        const realm = $('realm').text().toLowerCase().trim() as Realm;
+        const base = <Function>{
+          type: mainElement.attr('type')!,
+          parent: mainElement.attr('parent')!,
+          name: mainElement.attr('name')!,
+          address: address,
+          description: markdownifyDescription($, $('description:first')),
+          realm: realm,
+          arguments: argumentList,
+          returns,
+          deprecated
+        };
+
+        if (isClassFunction) {
+          return <ClassFunction>{
+            ...base,
+            type: 'classfunc'
+          };
+        } else if (isLibraryFunction) {
+          if (base.parent === 'Global') {
+            base.parent = '_G';
+            (<LibraryFunction>base).dontDefineParent = true;
+          }
+
+          return <LibraryFunction>{
+            ...base,
+            type: 'libraryfunc'
+          };
+        } else if (isHookFunction) {
+          return <HookFunction>{
+            ...base,
+            type: 'hook',
+            isHook: 'yes'
+          };
+        } else if (isPanelFunction) {
+          return <PanelFunction>{
+            ...base,
+            type: 'panelfunc',
+            isPanelFunction: 'yes'
+          };
+        }
+      } else if (isTypePage) {
+        const $el = $('type');
+
+        return <TypePage>{
+          type: $el.attr('is'),
+          name: $el.attr('name'),
+          parent: $el.attr('parent'),
+          address: address,
+          description: markdownifyDescription($, $('type summary')),
+          deprecated: deprecated
+        };
       }
 
-      return pages;
-    };
+      return null;
+    });
+
+    if (!pageOrPages)
+      return [];
+
+    const pages = Array.isArray(pageOrPages) ? pageOrPages : [pageOrPages];
+
+    for (const page of pages) {
+      page.url = url.replace(/\?format=text$/, '');
+    }
+
+    return pages;
   }
 }

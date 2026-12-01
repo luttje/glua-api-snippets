@@ -117,6 +117,22 @@ describe('Scraper', () => {
     expect(results[0].content).toBe(html);
   });
 
+  it('should emit the raw content it fetched', async () => {
+    const baseUrl = 'https://test.example';
+
+    fetchMock.mockResponseOnce('raw content');
+
+    const scraper = new Scraper<Simple>(baseUrl, (_, html) => [new Simple(html)]);
+    const fetched = jest.fn();
+    scraper.on('fetched', fetched);
+
+    await scraper.scrape();
+
+    expect(fetched).toHaveBeenCalledTimes(1);
+    expect(fetched.mock.calls[0][0]).toBe(baseUrl);
+    expect(fetched.mock.calls[0][2]).toBe('raw content');
+  });
+
   it('should throw instead of scraping an error response', async () => {
     const baseUrl = 'https://test.example';
 
